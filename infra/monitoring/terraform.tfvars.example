@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+region       = "<region>"
+state_bucket = "<state bucket>"
+alert_email  = "you@example.com"

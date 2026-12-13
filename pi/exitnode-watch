@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Run every 5 minutes by exitnode-watch.timer: reports this node's status to
+# CloudWatch and restarts or reboots what's stuck. Thresholds count these checks.
+set -uo pipefail
+
+CONF=${EXITNODE_CONF:-/etc/exitnode/exitnode.env}
+RUN_DIR=${EXITNODE_RUN_DIR:-/run/exitnode}         # tmpfs, so the counters reset on reboot
+STATE_DIR=${EXITNODE_STATE_DIR:-/var/lib/exitnode} # survives reboots
+
+TAILSCALED_RESTART_CHECKS=" 2 4 "
+TAILNET_REBOOT_CHECKS=6
+NETWORK_RESTART_CHECKS=6
+NETWORK_REBOOT_CHECKS=24
+MIN_SECONDS_BETWEEN_HEAL_REBOOTS=$((12 * 3600))
+
+STATUS_HEALTHY=0
+STATUS_TAILNET_OFFLINE=1
+STATUS_NEEDS_LOGIN=2
+
+AWS_REGION='' AWS_ACCESS_KEY_ID='' AWS_SECRET_ACCESS_KEY='' CW_NAMESPACE=ExitNode
+# shellcheck source=/dev/null
+[[ -r $CONF ]] && source "$CONF"
+
+counter() { cat "$RUN_DIR/$1" 2>/dev/null || echo 0; }
+set_counter() { echo "$2" >"$RUN_DIR/$1"; }
+increment() {
+  local n=$(($(counter "$1") + 1))
+  set_counter "$1" "$n"
+  echo "$n"
+}
+
+# CloudWatch's Query API, signed by curl itself, so the Pi needs no AWS CLI.
+put_status() {
+  [[ -n $AWS_REGION && -n $AWS_ACCESS_KEY_ID && -n $AWS_SECRET_ACCESS_KEY ]] || return 0
+  curl -fsS -m 15 --retry 2 -o /dev/null \
+    --aws-sigv4 "aws:amz:$AWS_REGION:monitoring" \
+    --user "$AWS_ACCESS_KEY_ID:$AWS_SECRET_ACCESS_KEY" \
+    --data-urlencode Action=PutMetricData \
+    --data-urlencode Version=2010-08-01 \
+    --data-urlencode "Namespace=$CW_NAMESPACE" \
+    --data-urlencode MetricData.member.1.MetricName=Status \
+    --data-urlencode "MetricData.member.1.Value=$1" \
+    --data-urlencode MetricData.member.1.Unit=None \
+    --data-urlencode MetricData.member.1.Dimensions.member.1.Name=Host \
+    --data-urlencode "MetricData.member.1.Dimensions.member.1.Value=$(hostname)" \
+    "https://monitoring.$AWS_REGION.amazonaws.com/" || echo "could not send status $1 to CloudWatch"
+}
+
+tailscale_status() { timeout 15 tailscale status --json 2>/dev/null; }
+
+tailnet_online() {
+  local json
+  json=$(tailscale_status) || return 1
+  [[ $(jq -r '.BackendState' <<<"$json") == Running && $(jq -r '.Self.Online' <<<"$json") == true ]]
+}
+
+backend_state() { tailscale_status | jq -r '.BackendState // "Unknown"' 2>/dev/null || echo Unknown; }
+
+# Any HTTP response counts, even an error: it proves the internet is reachable.
+internet_up() {
+  local code
+  code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' https://controlplane.tailscale.com/ 2>/dev/null)
+  [[ -n $code && $code != 000 ]]
+}
+
+heal_reboot() {
+  local reason=$1 now last
+  now=$(date +%s)
+  last=$(cat "$STATE_DIR/last-heal-reboot" 2>/dev/null || echo 0)
+  if ((now - last < MIN_SECONDS_BETWEEN_HEAL_REBOOTS)); then
+    echo "not rebooting ($reason): the last heal reboot was too recent"
+    return
+  fi
+  echo "$now" >"$STATE_DIR/last-heal-reboot"
+  echo "rebooting: $reason"
+  systemctl reboot
+}
+
+handle_tailnet_offline() {
+  local n
+  set_counter net_fails 0
+  n=$(increment ts_fails)
+  echo "internet up, tailnet offline (check $n)"
+  if [[ $TAILSCALED_RESTART_CHECKS == *" $n "* ]]; then
+    echo "restarting tailscaled"
+    systemctl restart tailscaled
+  fi
+  put_status "$STATUS_TAILNET_OFFLINE"
+  if ((n >= TAILNET_REBOOT_CHECKS)); then
+    heal_reboot "tailnet offline with internet up"
+  fi
+}
+
+# Nothing is sent to CloudWatch here: it's unreachable too, and the
+# missing-data alarm covers this case.
+handle_no_internet() {
+  local n
+  set_counter ts_fails 0
+  n=$(increment net_fails)
+  echo "no internet (check $n)"
+  if ((n == NETWORK_RESTART_CHECKS)); then
+    echo "restarting NetworkManager"
+    systemctl restart NetworkManager
+  fi
+  if ((n >= NETWORK_REBOOT_CHECKS)); then
+    heal_reboot "no internet"
+  fi
+}
+
+main() {
+  mkdir -p "$RUN_DIR" "$STATE_DIR"
+
+  if tailnet_online; then
+    set_counter ts_fails 0
+    set_counter net_fails 0
+    put_status "$STATUS_HEALTHY"
+    return
+  fi
+
+  local state
+  state=$(backend_state)
+  echo "tailscale state is $state"
+  case $state in
+    NeedsLogin)
+      # A removed machine or expired key; restarting can't fix it.
+      put_status "$STATUS_NEEDS_LOGIN"
+      return
+      ;;
+    Stopped)
+      echo "running tailscale up"
+      tailscale up --reset --ssh --advertise-exit-node && tailscale set --auto-update
+      ;;
+  esac
+
+  if internet_up; then
+    handle_tailnet_offline
+  else
+    handle_no_internet
+  fi
+}
+
+main

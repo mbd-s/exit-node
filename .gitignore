@@ -1,0 +1,13 @@
+.DS_Store
+# Wi-Fi passwords, AWS keys, and Tailscale auth keys stay out of git.
+secrets/
+*.env
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+terraform.tfvars
+backend.hcl

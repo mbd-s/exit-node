@@ -1,0 +1,4 @@
+# Copy to backend.hcl (git-ignored). Both stacks use it:
+#   tofu -chdir=infra/bootstrap init -backend-config=../backend.hcl
+bucket = "<state bucket>"
+region = "<region>"

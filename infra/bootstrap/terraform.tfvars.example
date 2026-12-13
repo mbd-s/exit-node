@@ -1,0 +1,8 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+region            = "<region>"
+state_bucket      = "<state bucket>"
+# From: gh api repos/<owner>/<repo>/actions/oidc/customization/sub --jq .sub_claim_prefix
+github_subject_prefix = "<sub claim prefix>"
+
+# Default, shown for reference:
+# namespace = "ExitNode"

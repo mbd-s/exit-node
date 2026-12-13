@@ -1,0 +1,73 @@
+name: OpenTofu
+
+on:
+  pull_request:
+    paths: [infra/monitoring/**, .github/workflows/opentofu.yml]
+  push:
+    branches: [main]
+    paths: [infra/monitoring/**, .github/workflows/opentofu.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: opentofu-monitoring
+  cancel-in-progress: false
+
+env:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_VAR_region: ${{ vars.AWS_REGION }}
+  TF_VAR_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+  TF_VAR_alert_email: ${{ secrets.ALERT_EMAIL }}
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && vars.AWS_PLAN_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/monitoring
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_wrapper: false
+      - name: tofu init
+        run: tofu init -backend-config="bucket=$TF_VAR_state_bucket" -backend-config="region=$TF_VAR_region"
+      - name: tofu plan
+        run: |
+          tofu plan -lock-timeout=2m -out=tfplan
+          {
+            echo '```'
+            tofu show -no-color tfplan
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  apply:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.AWS_APPLY_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/monitoring
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_wrapper: false
+      - name: tofu init
+        run: tofu init -backend-config="bucket=$TF_VAR_state_bucket" -backend-config="region=$TF_VAR_region"
+      - name: tofu plan
+        run: tofu plan -lock-timeout=2m -out=tfplan
+      - name: tofu apply
+        run: tofu apply -lock-timeout=2m tfplan

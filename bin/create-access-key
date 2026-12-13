@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Creates an access key for the Pis' IAM user and stores it as a 1Password item,
+# so the secret is never printed, written to a file, or passed as an argument.
+# Usage: bin/create-access-key <item title>, such as exitnode-aws
+set -euo pipefail
+
+title=${1:?usage: create-access-key <1Password item title>}
+vault=Private
+user=exitnode-pi
+
+die() {
+  echo "create-access-key: $*" >&2
+  exit 1
+}
+
+[[ $title =~ ^[A-Za-z0-9._-]+$ ]] || die "item title may only contain letters, digits, '.', '_', and '-'"
+
+command -v jq >/dev/null || die "jq is required"
+
+# A second item with the same title makes op:// references ambiguous. References
+# ignore case, so the comparison does too.
+existing=$(op item list --vault "$vault" --format json |
+  jq --arg t "$title" '[.[] | select((.title | ascii_downcase) == ($t | ascii_downcase))] | length') ||
+  die "could not list the items in 1Password's $vault vault"
+[[ $existing == 0 ]] || die "1Password already has $existing item(s) called $title in $vault; delete them first"
+
+item=$(aws iam create-access-key --user-name "$user" --output json --query "{
+  title: '$title',
+  category: 'API_CREDENTIAL',
+  fields: [
+    {id: 'access_key_id', label: 'AWS_ACCESS_KEY_ID', type: 'STRING', value: AccessKey.AccessKeyId},
+    {id: 'secret_access_key', label: 'AWS_SECRET_ACCESS_KEY', type: 'CONCEALED', value: AccessKey.SecretAccessKey}
+  ]}")
+key_id=$(printf '%s' "$item" | sed -n 's/.*"value": "\(AKIA[A-Z0-9]*\)".*/\1/p')
+
+# The secret can't be read back from AWS, so a key that didn't reach 1Password is useless.
+if ! printf '%s' "$item" | op item create --vault "$vault" - >/dev/null; then
+  if [[ -n $key_id ]]; then
+    aws iam delete-access-key --user-name "$user" --access-key-id "$key_id" ||
+      die "could not store the key in 1Password, or delete it; delete key $key_id by hand"
+    die "could not store the key in 1Password; deleted key $key_id"
+  fi
+  die "could not store the key in 1Password; delete the new key by hand (aws iam list-access-keys --user-name $user)"
+fi
+echo "Stored access key $key_id in 1Password as $vault/$title"
