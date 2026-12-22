@@ -56,7 +56,10 @@ At the install site, the Pi should only need to be plugged in: everything that n
 - Plug in Ethernet if the router has a free port, or add a small switch.
 - Check whether the router hands out IPv6, and whether UPnP or NAT-PMP is on (it helps Tailscale connect directly instead of relaying).
 - Check the whole path from a device on another network, such as a phone on mobile data: pick `exit-node` as the exit node in the Tailscale app, and open https://ifconfig.co in the browser. It should show the install site's internet provider. If it shows Cloudflare, Akamai, or Fastly instead, a privacy relay on the device is probably on: turn it off and check again.
-- From a client on another network, run the direct-connection and IP checks from [docs/VERIFY.md](docs/VERIFY.md) (sections 2 and 3). The same checks before the Pi left tested the setup site's network, not the install site's.
+- With the phone still on mobile data, check that the connection is direct: in the Tailscale app, long-press `exit-node` and choose Ping. It shows whether the connection is direct or relayed. A relayed connection works, but it's slower. The check before the Pi left tested the setup site's network, not the install site's.
+- With the exit node still on, open https://browserleaks.com/ip in the phone's browser. No address from the mobile carrier should appear, IPv4 or IPv6.
+- If `exit-node` doesn't come online within about 5 minutes, connect it to the router with a network cable if it's on Wi-Fi, then unplug its power for 10 seconds and plug it back in. If it still doesn't come online, swap in the spare card and pick `exit-node-spare`.
+- Later, from a computer on another network, you can repeat the checks in [docs/VERIFY.md](docs/VERIFY.md) (sections 2 and 3).
 - Check that the router itself comes back on its own after a power cut.
 
 ## More than one exit node
